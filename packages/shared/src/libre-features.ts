@@ -44,11 +44,20 @@ export const LIBRE_VENDOR_SERVICES = {
    */
   officialClientScenes: false,
   /**
-   * 应用内更新改为检测自有 GitHub Release，并且只检测、不下载不安装：
-   * 命中的是上游厂商 manifest 会把官方 ZCode 装回本分支，覆盖品牌与上述默认关闭设置，
-   * 而本分支的桌面产物未做代码签名，应用内自动安装也会持续触发系统安全拦截。
+   * 应用内更新改为检测自有 GitHub Release：厂商 manifest 会把官方 ZCode 装回本分支，
+   * 覆盖品牌与上述默认关闭设置，所以厂商通道必须全程关闭。
+   * 自有 Release 是否允许应用内下载安装由下面的 libreInAppUpdateInstall 决定。
    */
   selfHostedReleaseUpdates: true,
+  /**
+   * 自有 Release 的应用内一键更新：后台定时检测 → 新版本提醒 → 用户确认后
+   * 下载（同 Release checksums.txt 的 sha256 逐字节校验）→ 安装 → 重启。
+   * 只消费本仓库 GitHub Release 的既有资产，不改上游 CI、不请求厂商 manifest。
+   * 本分支产物未签名，Windows 安装闸改用「同 Release checksums 比对 + 文件名/版本
+   * 双向匹配」替代 Authenticode 校验；失败只回到可重试状态，绝不自动 relaunch。
+   * 关闭时回落到「只检测 + 前往下载」的旧行为。属实现策略，不暴露给用户设置。
+   */
+  libreInAppUpdateInstall: true,
   /**
    * 社群入口：官方远端下发的 community_urls 指向厂商社群（飞书群 / 官方 Discord），
    * 本分支用户进去既拿不到对应支持，也会把本分支问题带进上游渠道。

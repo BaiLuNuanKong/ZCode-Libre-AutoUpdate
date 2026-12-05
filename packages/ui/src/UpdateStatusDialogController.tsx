@@ -167,7 +167,8 @@ export function UpdateStatusDialogController({
       if (enabled && updateState?.kind === "update-available" && !updateState.downloadUrl) {
         // 功能原因：用户在“已发现更新”弹窗里勾选自动下载时，期望当前版本也进入自动流程。
         // 这里只触发同一个下载入口；真正是否下载、缓存命中和状态广播仍由 main 进程裁决。
-        // 自有 Release 模式（downloadUrl 存在）只做检测，不进入应用内下载流程。
+        // downloadUrl 存在＝本次检查只检测（关掉应用内安装开关时的回落），才不进入下载流程；
+        // 自有 Release 一键更新走的是同一条 electron-updater 链路，没有 downloadUrl。
         await handleDownloadUpdate();
       }
     },

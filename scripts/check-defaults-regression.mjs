@@ -26,6 +26,15 @@ function read(relativePath) {
   }
 }
 
+/**
+ * 剥掉块注释与行注释，只留代码。
+ * 用于「禁止出现某调用」类断言：注释里写「绝不能调 X」是设计说明，不是违规调用，
+ * 按原文匹配会把说明本身判成失败。字符串字面量保留，因为 URL/host 判定要看字面量。
+ */
+function stripComments(sourceText) {
+  return sourceText.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ");
+}
+
 /** 断言文件中存在某片段。 */
 function expectContains(relativePath, snippet, reason) {
   const content = read(relativePath);
@@ -197,6 +206,7 @@ const LIBRE_VENDOR_SERVICE_DEFAULTS = {
   officialClientConfig: false,
   officialClientScenes: false,
   selfHostedReleaseUpdates: true,
+  libreInAppUpdateInstall: true,
   vendorCommunityLinks: false,
   officialAccountCredentials: false,
 };
@@ -473,6 +483,97 @@ expectContains(
       if (!pollBody.includes("isVendorManifestUpdateEnabled()")) {
         failures.push(
           "packages/desktop/src/main/autoUpdater.ts: 轮询装配点未过 Libre 门禁，自有模式会按厂商 manifest 轮询并自动弹出官方版本更新",
+        );
+      }
+    }
+  }
+}
+
+// ── 自有 Release 应用内一键更新：只消费本仓库资产，不回流厂商 ────────────────
+// 这条链路把 electron-updater 的 provider 换成自有 Release provider，因此下载/安装
+// 复用上游传输层。风险点从"要不要走厂商"变成"provider 会不会被指回厂商域名"，
+// 以及"未签名产物的安装闸是否还在要求 Authenticode"。
+
+expectContains(
+  "packages/shared/src/libre-features.ts",
+  "libreInAppUpdateInstall: true",
+  "自有 Release 应用内一键更新开关缺失，会静默回落到只检测",
+);
+expectContains(
+  "packages/desktop/electron-builder.config.js",
+  'updaterCacheDirName: "zcode-libre-updater"',
+  "更新缓存目录未与官方 ZCode 隔离，两个客户端会互相清空 pending 目录导致重复整包下载",
+);
+
+// provider 与 URL 白名单都不得出现厂商更新入口；一旦回流，安装的就是官方 ZCode。
+// 只看代码不看注释：注释里写"绝不能走 xxx"是设计说明，不是回流。
+for (const relativePath of [
+  "packages/desktop/src/main/libreUpdate/libreReleaseProvider.ts",
+  "packages/desktop/src/main/libreUpdate/urlPolicy.ts",
+]) {
+  const content = read(relativePath);
+  if (content === null) continue;
+  const code = stripComments(content);
+  for (const forbidden of ["api/v1/releases/electron/manifest", "zcode.z.ai", "http://"]) {
+    if (code.includes(forbidden)) {
+      failures.push(`${relativePath}: 自有更新链路出现厂商/占位更新入口 ${forbidden}`);
+    }
+  }
+}
+
+// localhost 只允许出现在"拒绝名单"里，不能成为放行 host 或占位 feed 地址。
+{
+  const content = read("packages/desktop/src/main/libreUpdate/urlPolicy.ts");
+  if (content !== null) {
+    const code = stripComments(content);
+    const allowStart = code.indexOf("ALLOWED_HOSTS");
+    const allowEnd = code.indexOf("]);", allowStart);
+    const allowList = allowStart >= 0 && allowEnd > allowStart ? code.slice(allowStart, allowEnd) : "";
+    if (allowList.includes("localhost") || code.includes("://localhost")) {
+      failures.push(
+        "packages/desktop/src/main/libreUpdate/urlPolicy.ts: localhost 被放进更新 URL 白名单，占位 feed 会被当成可信更新源",
+      );
+    }
+    if (!code.includes("localhost")) {
+      failures.push(
+        "packages/desktop/src/main/libreUpdate/urlPolicy.ts: 内网/回环拒绝名单缺失 localhost，更新下载可被指向本机服务",
+      );
+    }
+  }
+}
+
+// Windows 安装闸：本分支产物未签名，必须用同 Release checksums 比对替代 Authenticode，
+// 且校验失败只能回到可重试状态——走 recoverFromFailedUpdateInstall() 会 app.relaunch()，
+// 与恒失败的签名校验组合成无限重启循环。
+{
+  const content = read("packages/desktop/src/main/autoUpdater.ts");
+  if (content !== null) {
+    const gateStart = content.indexOf('if (process.platform === "win32" && app.isPackaged) {');
+    const gateEnd = content.indexOf("// macOS 上 quitAndInstall()", gateStart);
+    if (gateStart < 0 || gateEnd < 0) {
+      failures.push(
+        "packages/desktop/src/main/autoUpdater.ts: 找不到 Windows 安装闸代码块，无法确认已改用 checksums 校验",
+      );
+    } else {
+      // 剥注释：闸门里的注释正是在解释"绝不能调 recoverFromFailedUpdateInstall()"，
+      // 按原文匹配会把这条设计说明误判成违规调用。
+      const gateBody = stripComments(content.slice(gateStart, gateEnd));
+      if (!gateBody.includes("verifyLibreInstaller(")) {
+        failures.push(
+          "packages/desktop/src/main/autoUpdater.ts: Windows 安装闸未改用自有 Release checksums 校验，未签名产物会被 Authenticode 恒拒",
+        );
+      }
+      if (gateBody.includes("recoverFromFailedUpdateInstall()")) {
+        failures.push(
+          "packages/desktop/src/main/autoUpdater.ts: 安装闸失败走了 relaunch 恢复路径，校验恒失败时会形成无限重启循环",
+        );
+      }
+      // 下载期 hook 同样要分流：命中缓存时安装闸不跑，只有这道 hook 拦得住未校验的包。
+      const hookIndex = content.indexOf("autoUpdater.verifyUpdateCodeSignature =");
+      const hookBody = hookIndex < 0 ? "" : stripComments(content.slice(hookIndex, hookIndex + 400));
+      if (!hookBody.includes("verifyLibreInstaller(")) {
+        failures.push(
+          "packages/desktop/src/main/autoUpdater.ts: verifyUpdateCodeSignature hook 未分流到自有 checksums 校验，下载完的包会被判为「非应用作者签名」丢弃",
         );
       }
     }

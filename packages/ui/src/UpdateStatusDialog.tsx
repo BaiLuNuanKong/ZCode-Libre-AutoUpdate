@@ -44,8 +44,9 @@ export function UpdateStatusDialog({
 }: {
   displayVersion: string;
   /**
-   * 自有 Release 的下载页地址。存在时表示本次更新只做检测：主按钮改为「前往下载」，
-   * 在浏览器中打开该地址，由用户自行下载安装，应用内不再下载。
+   * 只做检测时的下载页地址。存在时主按钮改为「前往下载」，在浏览器中打开该地址，
+   * 由用户自行下载安装，应用内不再下载。自有 Release 开启应用内一键更新后不带此字段，
+   * 主按钮即「下载并更新」，走与厂商路径同一条 electron-updater 下载/安装链路。
    */
   downloadPageUrl?: string | null;
   edgeToEdge?: boolean;

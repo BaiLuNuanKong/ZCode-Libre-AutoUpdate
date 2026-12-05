@@ -75,13 +75,27 @@ autoUpdaterMock.autoRunAppAfterInstall = true;
 autoUpdaterMock.installDirectory = null;
 autoUpdaterMock.downloadedUpdateHelper = null;
 
+// autoUpdater.ts 顶层就 `promisify(execFile)`，mock 少了这个导出会让整个模块 import 失败，
+// 四个用例全部报 "No execFile export is defined"——而不是断言失败，很容易被误读成产品坏了。
 vi.mock("node:child_process", () => ({
   spawn: spawnMock,
+  execFile: vi.fn(),
 }));
 
-// 本文件验证 ZCode-Libre 的默认形态：selfHostedReleaseUpdates=true，因此不覆盖
-// @zcode/shared 的策略值，直接用分支默认。厂商链路一侧（策略为 false）由
-// autoUpdaterReadyState.test.ts 覆盖。
+// 本文件守的是**只检测**形态：手动检查走 checkSelfHostedRelease，回执带 downloadUrl。
+// 现在分支默认开了应用内一键安装，所以要显式把 libreInAppUpdateInstall 关掉，
+// 否则走的是另一条链路（那条由 libreUpdateInAppInstall.test.ts 覆盖）。
+vi.mock("@zcode/shared", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@zcode/shared")>();
+  return {
+    ...actual,
+    LIBRE_VENDOR_SERVICES: {
+      ...actual.LIBRE_VENDOR_SERVICES,
+      libreInAppUpdateInstall: false,
+    },
+  };
+});
+
 vi.mock("../src/main/githubReleaseUpdates.js", () => ({
   checkSelfHostedRelease: checkSelfHostedReleaseMock,
 }));
@@ -125,11 +139,24 @@ vi.mock("electron-updater", () => {
     setRequestHeaders() {}
   }
 
+  // autoUpdater.ts 用 instanceof 判断平台 updater 类型（Linux 包格式、NSIS 签名钩子），
+  // 缺这些类会抛 "Right-hand side of 'instanceof' is not an object"。
+  const platformClasses = {
+    NsisUpdater: class {},
+    MacUpdater: class {},
+    DebUpdater: class {},
+    RpmUpdater: class {},
+    AppImageUpdater: class {},
+    PacmanUpdater: class {},
+  };
+
   return {
     CancellationToken: CancellationTokenMock,
     Provider: ProviderMock,
+    ...platformClasses,
     default: {
       autoUpdater: autoUpdaterMock,
+      ...platformClasses,
     },
   };
 });

@@ -240,9 +240,28 @@ pnpm lint
 
 另一类隐性枚举点在上游的静态断言里：`packages/ui/test/interactionThemeTokens.test.ts` 与 `packages/ui/test/modelTrajectoryPaneParts.test.ts` 直接数 `styles.css` 里每个主题 token 的出现次数，本分支多一套主题后这些计数从 4 变 5。上游新增同类"按主题数覆盖面"的测试时，改断言而不是少写一套色板。
 
-### 11. 应用内更新：检测自有 Release，不下载不安装
+### 11. 应用内更新：自有 Release 的一键下载与安装
 
-上游的更新清单来自厂商 manifest（`/api/v1/releases/electron/manifest`），给出的是官方 ZCode 版本；在应用内下载安装会把官方版本装回本分支，覆盖品牌与默认关闭设置，且本分支桌面产物未做代码签名，自动安装也会持续触发系统拦截。因此本分支的更新链路只做**检测**，由用户前往 Release 页面自行下载。
+上游的更新清单来自厂商 manifest（`/api/v1/releases/electron/manifest`），给出的是官方 ZCode 版本；沿用它会把官方版本装回本分支，覆盖品牌与默认关闭设置。因此本分支把更新源整体换成自己的 GitHub Release，**但下载/安装仍复用 electron-updater**——只替换"更新信息从哪来"（自定义 Provider），保留它久经考验的下载校验、进度、取消、缓存命中与 NSIS 安装交接。
+
+两个开关分工（`LIBRE_VENDOR_SERVICES`）：
+
+- `selfHostedReleaseUpdates`：更新源指向本仓库，厂商 manifest 全程关闭。**必须保持 true**。
+- `libreInAppUpdateInstall`：允许应用内下载并安装。置 false 即回落到"只检测 + 前往下载"，是出问题时的退路。
+
+未签名产物的信任根换成了「同一 Release 的 `checksums.txt`（sha256）+ 文件名/版本双向精确匹配」，替代恒失败的 Authenticode 校验（详见下）。
+
+| 文件 | 改动 |
+| --- | --- |
+| `packages/desktop/src/main/libreUpdate/`（新增目录） | `urlPolicy`（URL 白名单 + 资产路径绑定）、`checksumsManifest`（sha256sum 清单解析）、`releaseAssets`（按平台/架构/包格式精确构造资产名）、`releaseSource`（`releases.atom` 版本发现）、`libreReleaseProvider`（自定义 Provider）、`sha256DownloadCache`（sha256 感知的跨重启缓存）、`installSha256Cache`（就地替换缓存实现）、`installGate`（安装前校验闸）、`sharedDataSafety`（共享数据快照 + 官方版并存告警） |
+| `packages/desktop/src/main/githubReleaseUpdates.ts` | **保留**，供 `libreInAppUpdateInstall` 关闭时的"只检测"回落使用 |
+| `packages/desktop/src/main/autoUpdater.ts` | 新增 `applyLibreReleaseProvider` / `checkLibreRelease` / `ensureLibreUpdatePollInterval`（自有 6 小时调度）/ `canUseLibreInAppUpdate`；Windows 安装闸与 NSIS `verifyUpdateCodeSignature` 钩子改走 `verifyLibreInstaller`；`disableDifferentialDownload = true`；`autoDownload` / `autoInstallOnAppQuit` 仍为 false |
+| `packages/desktop/electron-builder.config.js` | `publish.updaterCacheDirName` 显式设为 `zcode-libre-updater`，与官方版隔离下载缓存 |
+| `packages/shared/src/update.ts` | `downloadUrl` 语义收敛为"只检测时的下载页"；一键更新不带该字段 |
+| `packages/ui/src/UpdateStatusDialog{,Controller}.tsx` | 无需新增载荷字段：`downloadUrl` 缺省时主按钮即「下载并更新」，走与厂商路径同一条 electron-updater 链路 |
+| `packages/desktop/src/main/index.ts` | `initAutoUpdater` 的 `enabled` 条件为 `production && (ZCODE_AUTO_UPDATE_ENABLED \|\| LIBRE_VENDOR_SERVICES.selfHostedReleaseUpdates)` |
+| `packages/desktop/test/libreUpdate*.test.ts`（新增 7 个文件） | 纯模块与接线单测，共 78 个用例 |
+| `packages/desktop/test/autoUpdaterSelfHostedManualCheck.test.ts` | 守"只检测"形态（`libreInAppUpdateInstall: false`）。**该文件在基线即已损坏且从未登记进测试清单**，本次一并修复并注册 |
 
 | 文件 | 改动 |
 | --- | --- |
@@ -265,6 +284,18 @@ pnpm lint
 - `index.ts` 里 `initAutoUpdater` 的启用条件也必须并上自有分支：`ZCODE_PRODUCT_FLAVOR === "production" && (ZCODE_AUTO_UPDATE_ENABLED || LIBRE_VENDOR_SERVICES.selfHostedReleaseUpdates)`，否则公开仓库构建的 `enabled` 为 false，同样触发上面的 flavor 闸。
 - 注意 `initAutoUpdater({ enabled: false })` 会在函数**顶部**直接 return（不注册 IPC、不赋值 `recheckAfterDownload`），而 `enabled: true` 才会走完 init；判断"某条更新链路是否可达"时别把这两种状态混为一谈。
 - 该功能只在打包态生效（开发态走 `dev-skipped`），验证需要实际打包产物。
+
+**自有更新链路的同步注意（本次新增）**：
+
+- **绝不设置 `sha512`**。本仓库 Release 只发 sha256（`checksums.txt`），没有 `latest.yml`、没有 sha512。`httpExecutor.configurePipes()` 的判据是 `sha512 != null`：填了假 sha512 会让每次下载都以 `ERR_CHECKSUM_MISMATCH` 失败；填**空串**同样会被当成"期望值为空"而必然失败。必须让该字段**缺席**，只填 `sha2`。类型上 `builder-util-runtime` 把 `sha512` 声明为必填且不认 `sha2`（比运行时契约窄），统一走 `libreUpdate/sha256FileInfo.ts` 收窄，不要散落 `as unknown as`。
+- **缓存复用必须用 `Sha256DownloadCache`**。上游 `DownloadedUpdateHelper.getValidCachedUpdateFile()` 只按 sha512 校验缓存：sha512 缺席时，第一道比对（`undefined !== undefined`）侥幸通过，第二道拿真实文件的 sha512 与 `undefined` 比必然不等 → 每次启动都判定已下好的包失效、清空 pending、**重下整包**（Windows x64 实测 216,809,713 字节）。上游若改动缓存校验或 `getOrCreateDownloadHelper`，需同步 `installSha256Cache.ts` 的就地替换逻辑。
+- **版本发现走 `releases.atom`，不要用 `api.github.com`**。匿名配额仅 60 次/小时/IP，且条件请求（`If-None-Match` → 304）同样扣配额；后台每 6 小时检查一次、大量机器共用出口 IP 时会直接 403，整条更新链路静默失效。atom 与 `releases/latest` 是普通网页端点，不计 API 配额。
+- **安装闸失败绝不能走 `recoverFromFailedUpdateInstall()`**。那条路径会 `app.relaunch()`；校验类失败是确定性的，叠加 relaunch 就是无限重启循环。闸失败只回到可重试状态。`pnpm check:defaults` 静态断言了这一点（断言前会先剥注释——注释里写"绝不能调 X"是设计说明，不是违规）。
+- **两处校验都要改，不能只改一处**：`quitAndInstallUpdate` 里的安装前闸，以及 NsisUpdater 的 `verifyUpdateCodeSignature` 钩子。只改前者，下载完的包会在 `doDownloadUpdate` 里被判为「非应用作者签名」直接丢弃。
+- **`canUseLibreInAppUpdate()` ≠ `isLibreInAppUpdateEnabled()`**。前者额外要求 Provider 真的装上了（`libreProviderInstalled`）。`initAutoUpdater({ enabled: false })` 在顶部就 return，feed 仍是打包进去的占位 `http://localhost:8081`；此时若按策略开关放行手动检查，就会对占位 feed 发真实请求。每次 init 都会重置该标记。
+- **共享数据风险（R1）**：`~/.zcode` 与官方 ZCode 共用（实测 556MB），上游 README 明确"谁先升级谁迁移共享存储"。安装前会把 `config.json` / `credentials.json` 快照到**本分支自己的更新缓存目录**（绝不写回 `~/.zcode`），并记录 `tasks-index.sqlite` 的 `user_version`（头部偏移 96，大端 4 字节）供事后诊断；检测到官方 `ZCode.exe` 在跑则告警。快照与告警**只记录、不阻断安装**。
+- 回归分工：`autoUpdaterSelfHostedManualCheck.test.ts` 守"只检测"形态，`libreUpdateInAppInstall.test.ts` 守"可安装"形态（手动入口走 electron-updater、结果不带 `downloadUrl`、自有 6h 调度不装厂商轮询表、构建期未启用时不对占位 feed 发请求）。两者共用 `selfHostedReleaseUpdates: true`，靠第二个开关分流，**互不替代**。
+- 新增测试文件必须登记进 `scripts/engineering-test-files.json`，否则 `--project engineering` 根本不会发现它（`autoUpdaterSelfHostedManualCheck.test.ts` 就是这样长期空转的）。
 
 ### 12. 新增功能：模型额度显示
 

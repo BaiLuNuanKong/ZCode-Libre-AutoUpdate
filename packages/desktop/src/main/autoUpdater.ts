@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- autoUpdater 需要集中维护 Electron 事件、菜单状态与 IPC 交互，过度拆分会让更新状态流更难追踪 */
 import { execFile } from "node:child_process";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { app, BrowserWindow, dialog, ipcMain, Menu } from "electron";
 import type { ISettingService } from "@zcode/services";
@@ -29,10 +30,18 @@ import { logger } from "./logger.js";
 import { verifyWindowsAuthenticodeSignature } from "../../scripts/powershell-command.mjs";
 import { checkSelfHostedRelease } from "./githubReleaseUpdates.js";
 import { getElectronReleasePlatform, ManifestUpdateProvider } from "./manifestUpdateProvider.js";
+import { installSha256DownloadCache, resolveLibreUpdateCacheDir } from "./libreUpdate/installSha256Cache.js";
+import { verifyLibreUpdateInstaller, type LibreInstallerExpectation } from "./libreUpdate/installGate.js";
+import { LibreReleaseProvider } from "./libreUpdate/libreReleaseProvider.js";
+import { readSha256 } from "./libreUpdate/sha256FileInfo.js";
+import { isOfficialZCodeRunning, snapshotSharedData } from "./libreUpdate/sharedDataSafety.js";
+import type { UpdateFileInfo } from "electron-updater";
 
 export const CHECK_FOR_UPDATE_MENU_ID = "check-for-update";
 const AUTO_UPDATE_POLL_INTERVAL_MS = 15 * 60 * 1000;
 const AUTO_UPDATE_VISIBLE_POLL_INTERVAL_MS = 2 * 60 * 1000;
+/** 自有 Release 的后台检查间隔。本仓库约每 3.4 天发一版，6 小时足够及时且请求量小。 */
+const LIBRE_UPDATE_POLL_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const UPDATE_FEED_URL_ENV = "ZCODE_UPDATE_FEED_URL";
 const UPDATE_FEED_URL_SWITCH = "--zcode-update-feed-url";
 const DEV_AUTO_UPDATE_ENV = "ZCODE_AUTO_UPDATE_DEV";
@@ -195,6 +204,137 @@ function canUseAutoUpdaterInCurrentRuntime(): boolean {
  */
 function isVendorManifestUpdateEnabled(): boolean {
   return !LIBRE_VENDOR_SERVICES.selfHostedReleaseUpdates;
+}
+
+/**
+ * 自有 Release 的「应用内一键更新」是否可用。
+ *
+ * 两个开关各管一件事，必须同时成立：
+ * - selfHostedReleaseUpdates：更新源指向本分支，厂商 manifest 全程关闭（防装回官方 ZCode）。
+ * - libreInAppUpdateInstall：允许在应用内下载并安装。关掉它就回落到「只检测 + 前往下载」。
+ *
+ * 注意这里不改动 isVendorManifestUpdateEnabled()：厂商闸门的语义保持原样，
+ * check:defaults 的两条位置断言与既有回归用例都不受影响。
+ */
+function isLibreInAppUpdateEnabled(): boolean {
+  return (
+    LIBRE_VENDOR_SERVICES.selfHostedReleaseUpdates && LIBRE_VENDOR_SERVICES.libreInAppUpdateInstall
+  );
+}
+
+/**
+ * 是否真的可以走应用内下载/安装：策略允许 **且** Provider 已装上。
+ *
+ * 所有会触碰 electron-updater 的入口都必须用这个，而不是只看策略开关：
+ * init({enabled:false}) 之后 feed 还是打包占位地址，此时发请求等于打向未知源。
+ */
+function canUseLibreInAppUpdate(): boolean {
+  return isLibreInAppUpdateEnabled() && libreProviderInstalled;
+}
+
+/** 本次 Libre 更新的安装期望值，由 Provider 产出的 UpdateInfo 推导，供安装前闸门比对。 */
+let libreInstallerExpectation: LibreInstallerExpectation | null = null;
+
+/** 自有 Release 的后台轮询表，与厂商的 autoUpdatePollTimer 完全分开。 */
+let libreUpdatePollTimer: ReturnType<typeof setInterval> | null = null;
+
+/**
+ * 自有 Release Provider 是否真的装上了。
+ *
+ * 必须与策略开关分开记：initAutoUpdater({enabled:false}) 会在顶部就返回，
+ * 此时 feed 仍是打包占位地址（http://localhost:8081）。若只看策略开关就去调
+ * checkForUpdates()，请求会打到占位 feed 上——这正是 autoUpdaterDisabledForProductFlavor
+ * 要防的事。没装上就退回只检测形态，绝不向未知 feed 发请求。
+ */
+let libreProviderInstalled = false;
+
+/**
+ * 从 Provider 产出的 UpdateInfo 记下安装期望值。
+ * 必须在 update-available 时捕获：安装时读的是磁盘上的包，而期望值来自那次检查的 Release。
+ */
+function captureLibreInstallerExpectation(info: {
+  version: string;
+  files?: Array<{ url?: string | null; size?: number | null } | null> | null;
+}): void {
+  const file = info.files?.[0];
+  const url = file?.url;
+  const sha256 = file ? readSha256(file as unknown as UpdateFileInfo) : undefined;
+  if (!url || !sha256) {
+    // 没有 sha256 就没有可信来源证明，宁可让安装闸拒绝，也不要退化成无校验安装。
+    libreInstallerExpectation = null;
+    return;
+  }
+  let fileName: string;
+  try {
+    fileName = decodeURIComponent(new URL(url).pathname.split("/").pop() ?? "");
+  } catch {
+    libreInstallerExpectation = null;
+    return;
+  }
+  libreInstallerExpectation = {
+    version: info.version,
+    fileName,
+    sha256,
+    ...(typeof file?.size === "number" ? { size: file.size } : {}),
+  };
+}
+
+/** 安装前复查。返回 null 通过，返回字符串表示失败原因（与厂商闸门的返回形状一致）。 */
+async function verifyLibreInstaller(installerPath: string): Promise<string | null> {
+  if (!libreInstallerExpectation) {
+    return "libre-install-gate: no checksum recorded for this update";
+  }
+  return await verifyLibreUpdateInstaller(installerPath, libreInstallerExpectation);
+}
+
+/**
+ * 安装前把共享 `~/.zcode` 的关键配置快照到本分支更新缓存目录。
+ *
+ * 只做备份与告警，不改变安装语义：任何失败都吞掉并记日志，绝不因为备份不成功
+ * 就把用户的一键更新卡住。官方版是否在运行也只是提示，不作准入条件。
+ */
+async function snapshotSharedDataBeforeLibreInstall(toVersion: string): Promise<void> {
+  try {
+    const cacheDir = await resolveLibreUpdateCacheDir(autoUpdater);
+    if (!cacheDir) {
+      logger.info("[libre-update] shared data snapshot skipped: update cache dir unavailable");
+      return;
+    }
+    const snapshot = await snapshotSharedData(
+      join(cacheDir, "shared-data-backup"),
+      getCurrentAppVersionForUpdate(),
+      toVersion
+    );
+    logger.info(
+      `[libre-update] shared data snapshot: dir=${snapshot.backupDir} backedUp=${snapshot.backedUp.join(",") || "(none)"}`
+    );
+    for (const skipped of snapshot.skipped) {
+      logger.warn(`[libre-update] shared data snapshot skipped ${skipped.file}: ${skipped.reason}`);
+    }
+
+    if (process.platform === "win32") {
+      const running = await isOfficialZCodeRunning(probeOfficialZCodeProcess);
+      if (running) {
+        // 两个客户端共用 ~/.zcode，本分支先升级会迁移共享存储。
+        // 官方版正在跑时它的内存状态可能与迁移后的库不一致，提示用户升级后一并重启。
+        logger.warn(
+          "[libre-update] official ZCode is running; it shares ~/.zcode and should be restarted after this update"
+        );
+      }
+    }
+  } catch (error) {
+    logger.warn("[libre-update] shared data snapshot failed:", error);
+  }
+}
+
+/** 列出 Windows 进程名。用 tasklist 而非 PowerShell：这条只是提示，不值得付模块导入的开销。 */
+function probeOfficialZCodeProcess(): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile("tasklist.exe", ["/fo", "csv", "/nh"], { encoding: "utf8", timeout: 5_000, windowsHide: true }, (error, stdout) => {
+      if (error) reject(error);
+      else resolve(stdout);
+    });
+  });
 }
 
 function shouldRelaunchForDevAutoUpdateInstall(): boolean {
@@ -593,7 +733,14 @@ async function quitAndInstallUpdate(rejectUnavailable = false, showLinuxAuthoriz
       const installerPath = (autoUpdater as unknown as { readonly installerPath: string | null })
         .installerPath;
       if (!installerPath) throw new Error("Windows update installer is missing");
-      const failure = await verifyWindowsAuthenticodeSignature(installerPath);
+
+      // ZCode-Libre：本分支产物未签名，Authenticode 闸在这里是确定性失败。
+      // 改用「同一 Release 的 checksums.txt sha256 + 文件名/版本双向匹配」。
+      // 关键：这条失败路径只回到可重试状态，绝不走 recoverFromFailedUpdateInstall()
+      // ——那是 app.relaunch()，与确定性失败相加就是无限重启循环。
+      const failure = canUseLibreInAppUpdate()
+        ? await verifyLibreInstaller(installerPath)
+        : await verifyWindowsAuthenticodeSignature(installerPath);
       if (failure) throw new Error(failure);
     } catch (error) {
       quitAndInstallState = "idle";
@@ -602,6 +749,15 @@ async function quitAndInstallUpdate(rejectUnavailable = false, showLinuxAuthoriz
       return;
     }
   }
+  // ZCode-Libre：`~/.zcode` 与官方 ZCode 共用，且上游是「谁先升级谁迁移共享存储」。
+  // 本分支第一次应用内升级会改变共存官方版的可见状态，所以先把不可再生的配置与凭据
+  // 快照到本分支自己的更新缓存目录，出问题能人工回滚。
+  // 刻意放在退出准备之前：那一步会回收 host/agent，之后再读共享库可能已被关闭或改写。
+  // 快照失败只记日志、不阻断安装 —— 备份是兜底，不是准入条件。
+  if (canUseLibreInAppUpdate() && readyUpdateVersion) {
+    await snapshotSharedDataBeforeLibreInstall(readyUpdateVersion);
+  }
+
   // macOS 上 quitAndInstall() 在关窗前不会先走 app.before-quit。
   // 如果仍然只靠 before-quit 去放行窗口 close，现有的“红绿灯关闭=隐藏窗口”逻辑会把退出拦住，
   // 表现成点击更新后界面消失但进程没退、安装流程也不再继续。
@@ -933,6 +1089,38 @@ async function syncAutoUpdateCheckChannelFromSettings(
   availableUpdateChannel = nextChannel;
   activeAutoUpdateCheckChannel = nextChannel;
 }
+
+/**
+ * 装配自有 Release 的更新源，替换厂商 manifest。
+ *
+ * 走 electron-updater 官方的 provider:"custom" 接缝（providerFactory.js 的 custom 分支），
+ * 不 fork 三方包。下游的下载校验、进度、取消、缓存、NSIS 安装交接全部沿用上游实现。
+ *
+ * 刻意不做的事：不改 autoDownload / autoInstallOnAppQuit（仍是 false，安装必须显式确认），
+ * 不动 isVendorManifestUpdateEnabled()，也不把 feed 指向任何厂商域名。
+ */
+function applyLibreReleaseProvider(): void {
+  autoUpdater.setFeedURL({
+    provider: "custom",
+    updateProvider: LibreReleaseProvider,
+    platform: process.platform,
+    arch: process.arch,
+    ...(libreLinuxFormat ? { linuxFormat: libreLinuxFormat } : {}),
+  } as unknown as Parameters<typeof autoUpdater.setFeedURL>[0]);
+  libreProviderInstalled = true;
+  logger.info("[libre-update] release provider installed (own GitHub Releases, checksums.txt sha256)");
+}
+
+/** Linux 上按当前 updater 实例的安装格式选资产，避免跨格式更新（deb 装成 rpm 等）。 */
+function resolveLibreLinuxFormat(): "deb" | "rpm" | "appimage" | undefined {
+  if (process.platform !== "linux") return undefined;
+  if (autoUpdater instanceof pkg.DebUpdater) return "deb";
+  if (autoUpdater instanceof pkg.RpmUpdater) return "rpm";
+  if (autoUpdater instanceof pkg.AppImageUpdater) return "appimage";
+  return undefined;
+}
+
+const libreLinuxFormat = resolveLibreLinuxFormat();
 
 function applyManifestUpdateProvider(options: InitAutoUpdaterOptions): void {
   // 在更新器装配边界再次约束，避免内部调用绕过启动配置解析。
@@ -1747,6 +1935,13 @@ export async function acknowledgePostUpdateReleaseNotes(
 }
 
 export async function initAutoUpdater(options: InitAutoUpdaterOptions = {}): Promise<void> {
+  // 每次 init 都重新判定链路是否就绪：上一次 init 装好的 Provider 不能算本次的凭据。
+  // 否则 enabled:false 的重 init 会带着旧标记继续走一键更新，而 feed 此时已不该被使用。
+  libreProviderInstalled = false;
+  if (libreUpdatePollTimer) {
+    clearInterval(libreUpdatePollTimer);
+    libreUpdatePollTimer = null;
+  }
   if (options.enabled === false) {
     autoUpdaterDisabledForProductFlavor = true;
     if (autoUpdatePollTimer) {
@@ -1794,10 +1989,23 @@ export async function initAutoUpdater(options: InitAutoUpdaterOptions = {}): Pro
   autoUpdater.logger = logger;
   if (autoUpdater instanceof pkg.NsisUpdater) {
     // 保留包内 publisherName 来激活 NSIS hook，但不把旧 DN 当作未来换证的准入条件。
+    // ZCode-Libre：自有 Release 模式下产物未签名，这道 hook 与安装前闸门一样是确定性失败，
+    // 必须一并换成 checksums 比对，否则下载完成即被判为「非应用作者签名」而丢弃。
     autoUpdater.verifyUpdateCodeSignature = (_publisherNames, filePath) =>
-      verifyWindowsAuthenticodeSignature(filePath);
+      canUseLibreInAppUpdate()
+        ? verifyLibreInstaller(filePath)
+        : verifyWindowsAuthenticodeSignature(filePath);
   }
-  applyManifestUpdateProvider(options);
+  if (isLibreInAppUpdateEnabled()) {
+    applyLibreReleaseProvider();
+    // 本分支不发布 *.blockmap，差分下载必然回落全量，还会白发两次 .blockmap 请求。
+    // 显式关掉，省掉这两次注定 404 的请求。
+    autoUpdater.disableDifferentialDownload = true;
+    // sha256 感知的下载缓存：上游只认 sha512，不改会让每次启动重下整包。
+    void installSha256DownloadCache(autoUpdater);
+  } else {
+    applyManifestUpdateProvider(options);
+  }
 
   const triggerCheckForUpdates = (reason: string) => {
     if (quitAndInstallState !== "idle") return;
@@ -1869,6 +2077,13 @@ export async function initAutoUpdater(options: InitAutoUpdaterOptions = {}): Pro
         `[auto-update] ignore stale update channel=${infoChannel} expected=${activeAutoUpdateCheckChannel ?? availableUpdateChannel} version=${info.version}`,
       );
       return;
+    }
+
+    // 自有 Release 模式：安装闸的期望值（sha256 + 文件名）在这次检查的结果里就固定下来。
+    // 不能等到安装时再去网上取 —— 那时取到的可能已经是另一个 Release，
+    // 拿新 Release 的校验和去校旧包必然失败，反之则等于用错校验和放行。
+    if (canUseLibreInAppUpdate()) {
+      captureLibreInstallerExpectation(info);
     }
 
     void settleAutoUpdateCheckResult("update available", async () => {
@@ -2063,11 +2278,41 @@ export async function initAutoUpdater(options: InitAutoUpdaterOptions = {}): Pro
   // 这两条路径会请求厂商 manifest（给出的是上游 ZCode 版本），而本分支的更新检测
   // 只由用户手动触发，走 checkSelfHostedRelease 查询自有 GitHub Release。
   if (LIBRE_VENDOR_SERVICES.selfHostedReleaseUpdates) {
+    // 应用内更新开启时改走自有链路：启动检查一次 + 独立的 6 小时轮询。
+    // 这两者都经 checkLibreRelease，绝不碰 triggerCheckForUpdates —— 后者的厂商闸门
+    // 在本模式下恒为关闭，走过去会被静默跳过，检查永远不会发生。
+    if (canUseLibreInAppUpdate()) {
+      void checkLibreRelease("startup");
+      ensureLibreUpdatePollInterval();
+    }
     return;
   }
 
   triggerCheckForUpdates("startup");
   ensureAutoUpdatePollInterval();
+}
+
+/**
+ * 自有 Release 的后台轮询，独立于厂商轮询表。
+ *
+ * 6 小时而非 15 分钟：本仓库约每 3.4 天发一版，15 分钟粒度对发现时延几乎没有改善，
+ * 却把请求量放大 24 倍。下载中或安装中跳过 —— 那时状态机在推进，再检查只会打断它。
+ */
+function ensureLibreUpdatePollInterval(): void {
+  if (!canUseLibreInAppUpdate() || !canUseAutoUpdaterInCurrentRuntime()) {
+    if (libreUpdatePollTimer) {
+      clearInterval(libreUpdatePollTimer);
+      libreUpdatePollTimer = null;
+    }
+    return;
+  }
+  if (libreUpdatePollTimer) return;
+
+  libreUpdatePollTimer = setInterval(() => {
+    if (menuState.kind === "download-progress" || isUpdateTargetLocked()) return;
+    void checkLibreRelease("poll");
+  }, LIBRE_UPDATE_POLL_INTERVAL_MS);
+  libreUpdatePollTimer.unref?.();
 }
 
 function ensureAutoUpdatePollInterval() {
@@ -2179,6 +2424,36 @@ export function requestForceAutoUpdate(
       activeForceAutoUpdateListener = null;
     }
   };
+}
+
+/**
+ * 自有 Release 的应用内更新检查。
+ *
+ * 与「只检测」路径的区别只在数据源：这里让 electron-updater 走 LibreReleaseProvider，
+ * 于是 update-available / download-progress / update-downloaded 全部沿用既有事件处理，
+ * 状态机、进度、取消、缓存命中、安装交接都不用另写一套。
+ * 结果里没有 downloadUrl —— UI 一旦看到它就会把主按钮换成「前往下载」，那正是要改掉的体验。
+ *
+ * 绝不经过 triggerCheckForUpdates：那条路上的 isVendorManifestUpdateEnabled 闸门
+ * 在自有 Release 模式下恒为关闭，走过去只会被静默跳过，检查永远不会发生。
+ */
+async function checkLibreRelease(reason: string): Promise<void> {
+  if (isUpdateTargetLocked()) return;
+  if (checkForUpdatesInFlight) return;
+
+  const checkId = beginAutoUpdateCheck();
+  setAutoUpdaterMenuState({ kind: "checking", enabled: true });
+  logger.info(`[libre-update] check for updates: ${reason}`);
+  try {
+    await autoUpdater.checkForUpdates();
+  } catch (error) {
+    // 失败只回到可重试状态。绝不走 recoverFromFailedUpdateInstall ——
+    // 那会 relaunch，而网络/校验类失败是确定性的，重启后再检查还是同样失败，形成重启循环。
+    handleAutoUpdateFailure(error, `libre ${reason} check failed`);
+  } finally {
+    finishAutoUpdateCheck(`libre ${reason}`, checkId);
+    ensureLibreUpdatePollInterval();
+  }
 }
 
 /**
@@ -2303,6 +2578,13 @@ export function checkForUpdateMenuClick(originWindow?: BrowserWindow | null) {
     // 这条厂商链路。上游 v3.15.1 起 enabled 还叠加了构建期开关
     // ZCODE_AUTO_UPDATE_ENABLED（公开仓库与 CI 都不注入），若 flavor 闸先判，
     // 打包后的手动检查会恒为 dev-skipped，提示「开发环境不检查更新」。
+    if (canUseLibreInAppUpdate()) {
+      // 应用内更新开启后，手动检查也要走能下载安装的链路，否则用户点了只会拿到下载页。
+      // 结果仍由 update-available / update-not-available 事件回给发起检查的窗口。
+      manualCheckWebContentsId = targetWindow.webContents.id;
+      void checkLibreRelease("manual");
+      return;
+    }
     void runSelfHostedReleaseCheck(targetWindow);
     return;
   }

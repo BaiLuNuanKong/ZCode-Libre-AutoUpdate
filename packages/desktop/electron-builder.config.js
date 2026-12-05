@@ -1145,5 +1145,11 @@ export default {
     // 新客户端运行时使用服务端 manifest provider；这里仅保留 electron-builder 必需的
     // generic publish 占位，避免打包产物继续携带可配置的旧 stable feed。
     url: "http://localhost:8081",
+    // ZCode-Libre：更新缓存目录必须与官方 ZCode 分开。官方包沿用默认值
+    // `@zcodedesktop-updater`（由 scoped 包名 @zcode/desktop 推导），两边同名会共用
+    // %LOCALAPPDATA%\@zcodedesktop-updater\pending：electron-updater 在 sha512 不匹配时
+    // 会 emptyDir 整个 pending 目录，于是两个客户端互相清掉对方已下好的安装包，
+    // 每次更新都要重新下载整包。这里显式改成本分支专属目录。
+    updaterCacheDirName: "zcode-libre-updater",
   },
 };
