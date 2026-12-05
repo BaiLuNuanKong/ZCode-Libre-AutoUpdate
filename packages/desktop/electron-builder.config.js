@@ -664,7 +664,9 @@ export default {
   extraMetadata: {
     version: buildMetadata.appVersion,
     zcodeProductFlavor: desktopProductIdentity.flavor,
-    homepage: "https://github.com/wenyinos/ZCode-Libre",
+    // 与 libreUpdate/releaseRepository.ts 的发布仓库保持一致：产物元数据里的
+    // 项目主页应指向真正发 Release 的那个仓库，否则 deb 元数据会把用户引到别处。
+    homepage: "https://github.com/BaiLuNuanKong/ZCode-Libre-AutoUpdate",
     author: {
       name: "ZCode-Libre",
       email: "admin@wenyinos.com",

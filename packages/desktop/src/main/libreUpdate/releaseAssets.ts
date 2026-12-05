@@ -10,6 +10,8 @@
 // 与本分支的 ZCode-Libre-<version>-win-x64.exe 不可能相等。
 // 只按后缀（.exe）或模糊包含匹配都会被官方包命中，所以必须全名相等。
 
+import { libreAssetDownloadUrl } from "./releaseRepository.js";
+
 /** 本分支桌面产物名，与 scripts/desktop-product-identity.mjs 的 production 身份一致。 */
 const LIBRE_PRODUCT_NAME = "ZCode-Libre";
 
@@ -74,7 +76,7 @@ export function resolveLibreAssetTarget(options: {
 
   return {
     fileName,
-    downloadUrl: `https://github.com/wenyinos/ZCode-Libre/releases/download/${tagName}/${fileName}`,
+    downloadUrl: libreAssetDownloadUrl(tagName, fileName),
   };
 }
 

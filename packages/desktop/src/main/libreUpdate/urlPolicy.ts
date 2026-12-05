@@ -11,6 +11,10 @@
 //   release-assets.githubusercontent.com —— 资产实际存储（当前域名，带时效签名）
 // codeload / api 不在下载白名单里：前者是源码打包，后者是元数据接口，都不该被当成安装包来源。
 
+import { libreAssetPathname } from "./releaseRepository.js";
+
+export { LIBRE_RELEASE_BASE } from "./releaseRepository.js";
+
 const ALLOWED_HOSTS: ReadonlySet<string> = new Set([
   "github.com",
   "objects.githubusercontent.com",
@@ -66,9 +70,6 @@ export function checkUpdateUrl(rawUrl: string): UrlDecision {
   return { ok: true, url };
 }
 
-/** 本仓库 Release 的固定前缀。仓库名写死，不从任何远端清单里读，避免被改指到别的仓库。 */
-export const LIBRE_RELEASE_BASE = "https://github.com/wenyinos/ZCode-Libre/releases";
-
 /**
  * 校验资产下载 URL 确实指向本仓库的 releases/download/<tag>/<fileName>。
  * 文件名双向匹配（版本 ↔ 文件名）由 releaseAssets 负责，这里只锁仓库与路径形状。
@@ -76,7 +77,7 @@ export const LIBRE_RELEASE_BASE = "https://github.com/wenyinos/ZCode-Libre/relea
 export function checkLibreAssetUrl(rawUrl: string, tagName: string, fileName: string): UrlDecision {
   const decision = checkUpdateUrl(rawUrl);
   if (!decision.ok) return decision;
-  const expectedPath = `/wenyinos/ZCode-Libre/releases/download/${tagName}/${fileName}`;
+  const expectedPath = libreAssetPathname(tagName, fileName);
   if (decision.url.pathname !== expectedPath) {
     return { ok: false, reason: "unexpected-asset-path" };
   }

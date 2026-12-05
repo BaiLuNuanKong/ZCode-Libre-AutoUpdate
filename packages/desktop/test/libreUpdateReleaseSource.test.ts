@@ -15,7 +15,7 @@ const ATOM_FIXTURE = `<?xml version="1.0" encoding="UTF-8"?>
   <entry>
     <id>tag:github.com,2008:Repository/1384468088/v4.0.0</id>
     <updated>2026-11-25T08:45:33Z</updated>
-    <link rel="alternate" type="text/html" href="https://github.com/wenyinos/ZCode-Libre/releases/tag/v4.0.0"/>
+    <link rel="alternate" type="text/html" href="https://github.com/BaiLuNuanKong/ZCode-Libre-AutoUpdate/releases/tag/v4.0.0"/>
     <title>v4.0.0</title>
     <content type="html">&lt;h2&gt;下载 / Downloads&lt;/h2&gt;
 &lt;p&gt;未签名构建，用下方 &lt;code&gt;checksums.txt&lt;/code&gt; 核对 SHA256。&lt;/p&gt;
@@ -25,7 +25,7 @@ const ATOM_FIXTURE = `<?xml version="1.0" encoding="UTF-8"?>
   <entry>
     <id>tag:github.com,2008:Repository/1384468088/v3.18.4</id>
     <updated>2026-11-16T02:00:00Z</updated>
-    <link rel="alternate" type="text/html" href="https://github.com/wenyinos/ZCode-Libre/releases/tag/v3.18.4"/>
+    <link rel="alternate" type="text/html" href="https://github.com/BaiLuNuanKong/ZCode-Libre-AutoUpdate/releases/tag/v3.18.4"/>
     <title>v3.18.4</title>
     <content type="html">&lt;p&gt;旧版本&lt;/p&gt;</content>
   </entry>
@@ -57,7 +57,7 @@ it("tag 前导 v 大小写都能剥掉", () => {
 });
 
 it("缺少 content 时更新说明为空串，而不是抛错", () => {
-  const xml = `<entry><link href="https://github.com/wenyinos/ZCode-Libre/releases/tag/v4.0.0"/></entry>`;
+  const xml = `<entry><link href="https://github.com/BaiLuNuanKong/ZCode-Libre-AutoUpdate/releases/tag/v4.0.0"/></entry>`;
   const entry = parseLatestReleaseAtom(xml);
   expect(entry?.version).toBe("4.0.0");
   expect(entry?.releaseNotesHtml).toBe("");

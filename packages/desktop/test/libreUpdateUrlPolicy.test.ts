@@ -2,8 +2,8 @@ import { expect, it } from "vitest";
 import { checkLibreAssetUrl, checkUpdateUrl } from "../src/main/libreUpdate/urlPolicy.js";
 
 it.each([
-  "https://github.com/wenyinos/ZCode-Libre/releases/latest",
-  "https://github.com/wenyinos/ZCode-Libre/releases/download/v4.0.0/checksums.txt",
+  "https://github.com/BaiLuNuanKong/ZCode-Libre-AutoUpdate/releases/latest",
+  "https://github.com/BaiLuNuanKong/ZCode-Libre-AutoUpdate/releases/download/v4.0.0/checksums.txt",
   // 实测资产直链 302 到这个 host（带时效签名），必须放行否则下载整条断掉。
   "https://release-assets.githubusercontent.com/github-production-release-asset/1384468088/abc?sig=x",
   "https://objects.githubusercontent.com/github-production-release-asset/1384468088/abc",
@@ -12,10 +12,10 @@ it.each([
 });
 
 it.each([
-  ["http://github.com/wenyinos/ZCode-Libre/releases/latest", "forbidden-protocol"],
+  ["http://github.com/BaiLuNuanKong/ZCode-Libre-AutoUpdate/releases/latest", "forbidden-protocol"],
   ["https://zcode.z.ai/api/v1/releases/electron/manifest", "forbidden-host"],
-  ["https://api.github.com/repos/wenyinos/ZCode-Libre/releases/latest", "forbidden-host"],
-  ["https://codeload.github.com/wenyinos/ZCode-Libre/tar.gz/refs/heads/main", "forbidden-host"],
+  ["https://api.github.com/repos/BaiLuNuanKong/ZCode-Libre-AutoUpdate/releases/latest", "forbidden-host"],
+  ["https://codeload.github.com/BaiLuNuanKong/ZCode-Libre-AutoUpdate/tar.gz/refs/heads/main", "forbidden-host"],
   ["https://evil.com/pkg.exe", "forbidden-host"],
   ["https://github.com.evil.com/pkg.exe", "forbidden-host"],
   ["http://localhost:8081/latest.yml", "forbidden-protocol"],
@@ -34,7 +34,7 @@ it.each([
 
 it("资产 URL 必须正好落在本仓库 releases/download/<tag>/<文件名>", () => {
   const ok = checkLibreAssetUrl(
-    "https://github.com/wenyinos/ZCode-Libre/releases/download/v4.0.0/ZCode-Libre-4.0.0-win-x64.exe",
+    "https://github.com/BaiLuNuanKong/ZCode-Libre-AutoUpdate/releases/download/v4.0.0/ZCode-Libre-4.0.0-win-x64.exe",
     "v4.0.0",
     "ZCode-Libre-4.0.0-win-x64.exe",
   );
@@ -44,12 +44,14 @@ it("资产 URL 必须正好落在本仓库 releases/download/<tag>/<文件名>",
 it.each([
   // 官方仓库的同名形状：装回去就会覆盖本分支品牌与默认关闭设置。
   "https://github.com/zai-org/ZCode/releases/download/v4.0.0/ZCode-4.0.0-win-x64.exe",
+  // 上游 Libre 仓库：本分支已改为只消费自己 fork 的 Release，装上游包会把自动更新功能本身覆盖掉。
+  "https://github.com/wenyinos/ZCode-Libre/releases/download/v4.0.0/ZCode-Libre-4.0.0-win-x64.exe",
   // 本仓库但别的 tag：校验和来自另一个 Release，不能混用。
-  "https://github.com/wenyinos/ZCode-Libre/releases/download/v3.18.4/ZCode-Libre-4.0.0-win-x64.exe",
+  "https://github.com/BaiLuNuanKong/ZCode-Libre-AutoUpdate/releases/download/v3.18.4/ZCode-Libre-4.0.0-win-x64.exe",
   // 本仓库本 tag 但别的文件名（官方产品名）。
-  "https://github.com/wenyinos/ZCode-Libre/releases/download/v4.0.0/ZCode-4.0.0-win-x64.exe",
+  "https://github.com/BaiLuNuanKong/ZCode-Libre-AutoUpdate/releases/download/v4.0.0/ZCode-4.0.0-win-x64.exe",
   // 路径穿越 / 非 download 路径。
-  "https://github.com/wenyinos/ZCode-Libre/releases/latest/download/pkg.exe",
+  "https://github.com/BaiLuNuanKong/ZCode-Libre-AutoUpdate/releases/latest/download/pkg.exe",
 ])("资产路径不符一律拒绝：%s", (url) => {
   const decision = checkLibreAssetUrl(url, "v4.0.0", "ZCode-Libre-4.0.0-win-x64.exe");
   expect(decision.ok).toBe(false);

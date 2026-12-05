@@ -402,11 +402,32 @@ for (const path of [
 
 // ── 应用内更新：只检测自有 Release，不回流厂商 ──────────────────────────────
 
+// 发布仓库只允许有一个来源：releaseRepository.ts。其余模块一律 import。
+// 散落的字面量会造成「从 A 仓库读版本、按 B 仓库校验资产路径」的裂缝——
+// 轻则合法资产被判非法（整条更新链静默失效），重则放行别的仓库的包。
+const LIBRE_RELEASE_REPOSITORY = "BaiLuNuanKong/ZCode-Libre-AutoUpdate";
+const libreUpdateDir = "packages/desktop/src/main/libreUpdate";
 expectContains(
-  "packages/desktop/src/main/githubReleaseUpdates.ts",
-  "wenyinos/ZCode-Libre",
-  "自有 Release 检测应指向本仓库",
+  `${libreUpdateDir}/releaseRepository.ts`,
+  `export const LIBRE_RELEASE_REPOSITORY = "${LIBRE_RELEASE_REPOSITORY}";`,
+  "发布仓库应写死在本分支自己的 fork，装上游包会把自动更新功能本身覆盖掉",
 );
+for (const [relativePath, importSpecifier] of [
+  ["packages/desktop/src/main/githubReleaseUpdates.ts", "./libreUpdate/releaseRepository.js"],
+  [`${libreUpdateDir}/urlPolicy.ts`, "./releaseRepository.js"],
+  [`${libreUpdateDir}/releaseAssets.ts`, "./releaseRepository.js"],
+]) {
+  expectContains(
+    relativePath,
+    importSpecifier,
+    "更新源相关模块必须从 releaseRepository 取仓库身份，不得各自写死 slug",
+  );
+  expectAbsent(
+    relativePath,
+    "https://github.com/",
+    "仓库 URL 只应由 releaseRepository 拼接；此处出现字面量说明又分叉了一份来源",
+  );
+}
 expectContains(
   "packages/desktop/src/main/autoUpdater.ts",
   "LIBRE_VENDOR_SERVICES.selfHostedReleaseUpdates",

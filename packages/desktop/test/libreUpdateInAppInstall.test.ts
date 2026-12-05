@@ -222,7 +222,7 @@ describe("自有 Release 应用内一键更新：手动检查走可安装链路"
         version: "4.1.0",
         files: [
           {
-            url: "https://github.com/wenyinos/ZCode-Libre/releases/download/v4.1.0/ZCode-Libre-4.1.0-win-x64.exe",
+            url: "https://github.com/BaiLuNuanKong/ZCode-Libre-AutoUpdate/releases/download/v4.1.0/ZCode-Libre-4.1.0-win-x64.exe",
             sha2: "a".repeat(64),
           },
         ],

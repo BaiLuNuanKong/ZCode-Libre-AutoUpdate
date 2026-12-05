@@ -34,7 +34,7 @@ function updateInfo(): UpdateInfo {
 
 function fileInfo(sha2: string): ResolvedUpdateFileInfo {
   return {
-    url: new URL(`https://github.com/wenyinos/ZCode-Libre/releases/download/v4.0.0/${FILE_NAME}`),
+    url: new URL(`https://github.com/BaiLuNuanKong/ZCode-Libre-AutoUpdate/releases/download/v4.0.0/${FILE_NAME}`),
     info: { url: FILE_NAME, sha2 } as unknown as ResolvedUpdateFileInfo["info"],
   };
 }

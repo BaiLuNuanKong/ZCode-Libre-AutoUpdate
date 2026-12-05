@@ -80,7 +80,14 @@ export const LIBRE_VENDOR_SERVICES = {
   officialAccountCredentials: false,
 } as const;
 
-/** 本分支自有社群入口：GitHub Discussions。 */
+/**
+ * 本分支自有社群入口：GitHub Discussions。
+ *
+ * 刻意仍指向上游 Libre 仓库，不跟随发布仓库改成我们的 fork：
+ * fork 默认关闭 Discussions（实测 has_discussions=false），改过去只会得到 404；
+ * 且讨论区本来就聚集在上游。发布仓库（装哪个二进制）与社群入口是两件事，
+ * 不要为了"看起来统一"把它们绑在一起。
+ */
 export const LIBRE_COMMUNITY_URL = "https://github.com/wenyinos/ZCode-Libre/discussions";
 
 /**

@@ -11,7 +11,7 @@ it("Windows x64 命中实测存在的资产名与直链", () => {
   expect(target).toEqual({
     fileName: "ZCode-Libre-4.0.0-win-x64.exe",
     downloadUrl:
-      "https://github.com/wenyinos/ZCode-Libre/releases/download/v4.0.0/ZCode-Libre-4.0.0-win-x64.exe",
+      "https://github.com/BaiLuNuanKong/ZCode-Libre-AutoUpdate/releases/download/v4.0.0/ZCode-Libre-4.0.0-win-x64.exe",
   });
 });
 

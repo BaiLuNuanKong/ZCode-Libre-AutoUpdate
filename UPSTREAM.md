@@ -249,6 +249,23 @@ pnpm lint
 - `selfHostedReleaseUpdates`：更新源指向本仓库，厂商 manifest 全程关闭。**必须保持 true**。
 - `libreInAppUpdateInstall`：允许应用内下载并安装。置 false 即回落到"只检测 + 前往下载"，是出问题时的退路。
 
+#### 发布仓库：`BaiLuNuanKong/ZCode-Libre-AutoUpdate`（唯一来源 `libreUpdate/releaseRepository.ts`）
+
+更新源指向**本分支自己的 fork**，不再是上游 `wenyinos/ZCode-Libre`。理由是硬的：装上游二进制会把自动更新功能本身覆盖掉——升级一次就退回没有应用内更新的版本，而且此后无法再自更新回来。
+
+仓库身份只允许有一个来源：
+
+- `packages/desktop/src/main/libreUpdate/releaseRepository.ts` 导出 `LIBRE_RELEASE_REPOSITORY`、`LIBRE_RELEASE_BASE`、`libreAssetDownloadUrl()`、`libreAssetPathname()`。
+- `urlPolicy.ts` / `releaseAssets.ts` / `githubReleaseUpdates.ts` 一律 import，**不得各自写死 slug**。散落的字面量会造成"从 A 仓库读版本、却按 B 仓库校验资产路径"的裂缝：轻则合法资产被判非法（整条更新链静默失效），重则放行别的仓库的包。生成与校验共用同一个路径模板，不可能漂移。`pnpm check:defaults` 静态断言这一点（要求 import + 禁止 `https://github.com/` 字面量）。
+- 刻意**不**从远端清单、环境变量或用户设置读取仓库名：改仓库必须改代码并重新发版。
+- `electron-builder.config.js` 的 `extraMetadata.homepage` 同步指向该 fork（deb 元数据校验用）。
+
+**社群入口不跟随**：`LIBRE_COMMUNITY_URL` 仍指上游 Discussions。fork 默认关闭 Discussions（实测 `has_discussions=false`），改过去只会 404。发布仓库（装哪个二进制）与社群入口是两件事，不要为了"看起来统一"绑在一起。
+
+**fork 现状（发布前必读）**：GitHub fork **不继承 Releases**，该 fork 目前 0 个 Release，因此自动更新链路现在不会触发。要让它真正工作，需要在该 fork 发布一个版本 > `4.0.0` 的 Release，且资产名严格为 `ZCode-Libre-<version>-win-x64.exe`（其余平台见 `releaseAssets.ts`）并附 `checksums.txt`。资产名/校验和缺任一项，安装闸都会拒绝而不是降级放行。
+
+另注：通过 REST 对"fork 的 fork"建 fork 时，GitHub 会把新仓库挂到**根父仓库** `zai-org/ZCode`（实测 `parent: zai-org/ZCode`），因此新 fork 初始内容是官方镜像，需要把 Libre 历史推上去才是本分支。
+
 未签名产物的信任根换成了「同一 Release 的 `checksums.txt`（sha256）+ 文件名/版本双向精确匹配」，替代恒失败的 Authenticode 校验（详见下）。
 
 | 文件 | 改动 |
@@ -260,7 +277,8 @@ pnpm lint
 | `packages/shared/src/update.ts` | `downloadUrl` 语义收敛为"只检测时的下载页"；一键更新不带该字段 |
 | `packages/ui/src/UpdateStatusDialog{,Controller}.tsx` | 无需新增载荷字段：`downloadUrl` 缺省时主按钮即「下载并更新」，走与厂商路径同一条 electron-updater 链路 |
 | `packages/desktop/src/main/index.ts` | `initAutoUpdater` 的 `enabled` 条件为 `production && (ZCODE_AUTO_UPDATE_ENABLED \|\| LIBRE_VENDOR_SERVICES.selfHostedReleaseUpdates)` |
-| `packages/desktop/test/libreUpdate*.test.ts`（新增 7 个文件） | 纯模块与接线单测，共 78 个用例 |
+| `packages/desktop/src/main/libreUpdate/releaseRepository.ts`（新增） | 发布仓库 slug 的唯一来源；`urlPolicy` / `releaseAssets` / `githubReleaseUpdates` 全部 import 它 |
+| `packages/desktop/test/libreUpdate*.test.ts`（新增 7 个文件） | 纯模块与接线单测，共 79 个用例（含"拒绝上游 Libre 仓库资产"一例） |
 | `packages/desktop/test/autoUpdaterSelfHostedManualCheck.test.ts` | 守"只检测"形态（`libreInAppUpdateInstall: false`）。**该文件在基线即已损坏且从未登记进测试清单**，本次一并修复并注册 |
 
 | 文件 | 改动 |
